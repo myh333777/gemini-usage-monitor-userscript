@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Usage & Quota Monitor (多账号额度与重置时间监控)
 // @namespace    https://github.com/myh333777/gemini-usage-monitor-userscript
-// @version      1.2.0
-// @description  实时获取并展示 Google Gemini 当前账户及多账户的额度使用率、5小时滑动窗口与周度重置倒计时；支持任意拖拽、记忆位置、极简微型模式
+// @version      1.3.0
+// @description  实时获取并展示 Google Gemini 当前账户及多账户（自动动态探测全部已登录账号，不限于 3 个）的额度使用率、5小时滑动窗口与周度重置倒计时；支持跨标签共享缓存、前台智能刷新、任意拖拽、记忆位置与极简微型模式
 // @author       myh333777
 // @match        https://gemini.google.com/*
 // @homepageURL  https://github.com/myh333777/gemini-usage-monitor-userscript
@@ -55,9 +55,9 @@
 
   // =================== 配置与状态 ===================
   const CONFIG = {
-    cacheTtlMs: 60 * 1000,          // 缓存 1 分钟
-    autoRefreshIntervalMs: 5 * 60 * 1000, // 自动刷新间隔 5 分钟
-    maxAccountScan: 3,              // 探测 /u/0/, /u/1/, /u/2/
+    cacheTtlMs: 2 * 60 * 1000,      // 跨标签共享缓存 2 分钟
+    autoRefreshIntervalMs: 3 * 60 * 1000, // 前台标签每 3 分钟自动刷新
+    maxAccountScan: 10,             // 动态探测 /u/0/ ~ /u/9/（连续 2 个未登录自动早停）
     storageKey: 'gemini_usage_monitor_cache',
     posKey: 'gemini_usage_monitor_pos',
     miniModeKey: 'gemini_usage_monitor_mini_mode'
@@ -178,22 +178,39 @@
       accountsData[currentIdx] = currentRes;
     }
 
-    const scanPromises = [];
+    // 动态顺序探测：保证至少扫描 0..max(4, currentIdx+1)，之后连续遇到 2 个未登录即早停，完整覆盖 4+ 账号且不浪费请求
+    const minScanEnd = Math.max(4, Number(currentIdx) + 2);
+    let consecutiveMisses = 0;
+    const seenEmails = new Set();
+    if (accountsData[currentIdx]?.email && !accountsData[currentIdx].email.startsWith('Account #')) {
+      seenEmails.add(accountsData[currentIdx].email.toLowerCase());
+    }
+
     for (let i = 0; i < CONFIG.maxAccountScan; i++) {
       const idxStr = String(i);
-      if (idxStr !== currentIdx) {
-        scanPromises.push(
-          fetchAccountUsage(idxStr).then(res => {
-            if (!res.notLoggedIn && !res.error && res.pools) {
-              accountsData[idxStr] = res;
-            } else if (res.notLoggedIn) {
-              delete accountsData[idxStr];
-            }
-          })
-        );
+      if (idxStr === currentIdx) {
+        consecutiveMisses = 0;
+        continue;
+      }
+      const res = await fetchAccountUsage(idxStr);
+      if (!res.notLoggedIn && !res.error && res.pools) {
+        const emailKey = res.email && !res.email.startsWith('Account #') ? res.email.toLowerCase() : '';
+        if (emailKey && seenEmails.has(emailKey)) {
+          delete accountsData[idxStr];
+          consecutiveMisses += 1;
+        } else {
+          if (emailKey) seenEmails.add(emailKey);
+          accountsData[idxStr] = res;
+          consecutiveMisses = 0;
+        }
+      } else if (res.notLoggedIn) {
+        delete accountsData[idxStr];
+        consecutiveMisses += 1;
+      }
+      if (i + 1 >= minScanEnd && consecutiveMisses >= 2) {
+        break;
       }
     }
-    await Promise.all(scanPromises);
 
     try {
       localStorage.setItem(CONFIG.storageKey, JSON.stringify({
@@ -814,8 +831,23 @@
     }, 30 * 1000);
 
     refreshTimer = setInterval(() => {
-      loadAllAccounts(true);
+      if (!document.hidden) {
+        loadAllAccounts(false);
+      }
     }, CONFIG.autoRefreshIntervalMs);
+
+    // 跨标签页共享缓存实时同步（避免多开标签重复拉取）
+    window.addEventListener('storage', (e) => {
+      if (e.key === CONFIG.storageKey && e.newValue) {
+        try {
+          const cached = JSON.parse(e.newValue);
+          if (cached && cached.data) {
+            accountsData = cached.data;
+            renderWidget();
+          }
+        } catch (_) {}
+      }
+    });
 
     // 窗口尺寸变化时防止胶囊掉出视口
     window.addEventListener('resize', () => {
