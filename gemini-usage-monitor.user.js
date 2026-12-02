@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Usage & Quota Monitor (多账号额度与重置时间监控)
 // @namespace    https://github.com/myh333777/gemini-usage-monitor-userscript
-// @version      1.3.0
+// @version      1.3.1
 // @description  实时获取并展示 Google Gemini 当前账户及多账户（自动动态探测全部已登录账号，不限于 3 个）的额度使用率、5小时滑动窗口与周度重置倒计时；支持跨标签共享缓存、前台智能刷新、任意拖拽、记忆位置与极简微型模式
 // @author       myh333777
 // @match        https://gemini.google.com/*
@@ -126,13 +126,24 @@
         } catch (e) {}
       }
 
-      const usageChunk = chunkMap['usage:0'];
-      if (!usageChunk) {
-        return { email, error: '未获取到额度配置' };
+      const findUsageInfo = (node) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.getUsageInfo && Array.isArray(node.getUsageInfo.pools)) return node.getUsageInfo;
+        if (Array.isArray(node.pools) && node.pools.some(p => p && typeof p.percentageUsed === 'number')) return node;
+        if (Array.isArray(node)) {
+          for (const item of node) { const r = findUsageInfo(item); if (r) return r; }
+          return null;
+        }
+        for (const k of Object.keys(node)) {
+          const r = findUsageInfo(node[k]);
+          if (r) return r;
+        }
+        return null;
+      };
+      let info = null;
+      for (const ck of Object.values(chunkMap)) {
+        try { info = findUsageInfo(JSON.parse(ck)); if (info) break; } catch (_) {}
       }
-
-      const parsed = JSON.parse(usageChunk);
-      const info = parsed[0]?.data?.viewer?.rpcs?.getUsageInfo;
       if (!info) {
         return { email, error: '无额度数据' };
       }
